@@ -1,0 +1,20 @@
+# Make the AnnualRevenue field required
+version: "1.0"
+target: tests/fixtures/Account.object-meta.xml
+
+variables:
+  api_version: "64.0"
+
+operations:
+  - action: set
+    path: /CustomObject/fields[fullName='AnnualRevenue']/required/#text
+    value: "true"
+    expect_current: "false"
+    description: "Make Annual Revenue field required"
+
+  - action: replace
+    path: /CustomObject/validationRules[fullName='Revenue_Must_Be_Positive']/errorMessage/#text
+    old_value: "Revenue must be a positive number"
+    new_value: "Annual Revenue must be greater than zero (API ${api_version})"
+    match_type: exact
+    description: "Update validation error message"

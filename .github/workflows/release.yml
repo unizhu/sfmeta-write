@@ -1,0 +1,281 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build (macos, linux, windows, all)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - linux
+          - windows
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Detect which platforms to build from commit message keywords
+  detect-platforms:
+    runs-on: ubuntu-24.04
+    outputs:
+      build-macos: ${{ steps.detect.outputs.build-macos }}
+      build-linux: ${{ steps.detect.outputs.build-linux }}
+      build-windows: ${{ steps.detect.outputs.build-windows }}
+      should-build: ${{ steps.detect.outputs.should-build }}
+    steps:
+      - name: Detect platforms from commit message or dispatch input
+        id: detect
+        run: |
+          SHOULD_BUILD=false
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SHOULD_BUILD=true
+            PLATFORM="${{ github.event.inputs.platforms }}"
+            case "$PLATFORM" in
+              all)
+                echo "build-macos=true"   >> "$GITHUB_OUTPUT"
+                echo "build-linux=true"   >> "$GITHUB_OUTPUT"
+                echo "build-windows=true" >> "$GITHUB_OUTPUT"
+                ;;
+              macos)
+                echo "build-macos=true"    >> "$GITHUB_OUTPUT"
+                echo "build-linux=false"   >> "$GITHUB_OUTPUT"
+                echo "build-windows=false" >> "$GITHUB_OUTPUT"
+                ;;
+              linux)
+                echo "build-macos=false"   >> "$GITHUB_OUTPUT"
+                echo "build-linux=true"    >> "$GITHUB_OUTPUT"
+                echo "build-windows=false" >> "$GITHUB_OUTPUT"
+                ;;
+              windows)
+                echo "build-macos=false"   >> "$GITHUB_OUTPUT"
+                echo "build-linux=false"   >> "$GITHUB_OUTPUT"
+                echo "build-windows=true"  >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          elif echo "${{ github.ref }}" | grep -q '^refs/tags/v'; then
+            # Tag push — always build all platforms
+            SHOULD_BUILD=true
+            echo "build-macos=true"   >> "$GITHUB_OUTPUT"
+            echo "build-linux=true"   >> "$GITHUB_OUTPUT"
+            echo "build-windows=true" >> "$GITHUB_OUTPUT"
+          else
+            # Regular push — check commit message for keywords
+            MSG="${{ github.event.head_commit.message }}"
+            MACOS=false; LINUX=false; WINDOWS=false
+
+            if echo "$MSG" | grep -qi '\[ci-all\]'; then
+              MACOS=true; LINUX=true; WINDOWS=true; SHOULD_BUILD=true
+            else
+              if echo "$MSG" | grep -qi '\[ci-macos\]'; then MACOS=true; SHOULD_BUILD=true; fi
+              if echo "$MSG" | grep -qi '\[ci-linux\]'; then LINUX=true; SHOULD_BUILD=true; fi
+              if echo "$MSG" | grep -qi '\[ci-windows\]'; then WINDOWS=true; SHOULD_BUILD=true; fi
+            fi
+
+            echo "build-macos=$MACOS"     >> "$GITHUB_OUTPUT"
+            echo "build-linux=$LINUX"     >> "$GITHUB_OUTPUT"
+            echo "build-windows=$WINDOWS" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "should-build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "=== Platform detection ==="
+          cat "$GITHUB_OUTPUT"
+
+  # ── macOS builds ──────────────────────────────────────────────
+  build-macos:
+    needs: detect-platforms
+    if: needs.detect-platforms.outputs.build-macos == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-apple-darwin
+            artifact: sfmeta-write-darwin-x86_64
+          - target: aarch64-apple-darwin
+            artifact: sfmeta-write-darwin-aarch64
+    runs-on: macos-15
+    name: Build ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Rename binary
+        run: |
+          cp target/${{ matrix.target }}/release/sfmeta-write ${{ matrix.artifact }}
+          chmod +x ${{ matrix.artifact }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  # ── Linux builds ──────────────────────────────────────────────
+  build-linux:
+    needs: detect-platforms
+    if: needs.detect-platforms.outputs.build-linux == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            artifact: sfmeta-write-linux-x86_64
+            cross: false
+          - target: aarch64-unknown-linux-gnu
+            artifact: sfmeta-write-linux-aarch64
+            cross: true
+    runs-on: ubuntu-24.04
+    name: Build ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install cross-compilation tools
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          mkdir -p .cargo
+          cat >> .cargo/config.toml <<EOF
+          [target.aarch64-unknown-linux-gnu]
+          linker = "aarch64-linux-gnu-gcc"
+          EOF
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Rename binary
+        run: |
+          cp target/${{ matrix.target }}/release/sfmeta-write ${{ matrix.artifact }}
+          chmod +x ${{ matrix.artifact }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  # ── Windows builds ────────────────────────────────────────────
+  build-windows:
+    needs: detect-platforms
+    if: needs.detect-platforms.outputs.build-windows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            artifact: sfmeta-write-windows-x86_64
+          - target: aarch64-pc-windows-msvc
+            artifact: sfmeta-write-windows-aarch64
+    runs-on: windows-2025
+    name: Build ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Rename binary
+        shell: pwsh
+        run: |
+          Copy-Item "target/${{ matrix.target }}/release/sfmeta-write.exe" `
+                    "${{ matrix.artifact }}.exe"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.exe
+
+  # ── Auto Release ──────────────────────────────────────────────
+  release:
+    needs: [detect-platforms, build-macos, build-linux, build-windows]
+    if: |
+      always() &&
+      needs.detect-platforms.outputs.should-build == 'true' &&
+      !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: find artifacts -type f | sort
+
+      # Tagged release (v1.0.0, etc.)
+      - name: Create versioned release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/**/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Rolling "latest" release for non-tag pushes (keeps install.sh working)
+      - name: Update latest release
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build
+          body: |
+            Rolling release — automatically updated on every CI build.
+            Use the install script to download:
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | bash
+            ```
+          prerelease: true
+          make_latest: false
+          files: artifacts/**/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── Package skill folder ──────────────────────────────────────
+  package-skill:
+    needs: [detect-platforms, build-macos, build-linux, build-windows]
+    if: |
+      always() &&
+      needs.detect-platforms.outputs.should-build == 'true' &&
+      !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v6
+        with:
+          path: downloaded
+      - name: Assemble skill package
+        run: |
+          mkdir -p skills/sfmeta-write/bin
+          for dir in downloaded/*/; do
+            for file in "$dir"*; do
+              if [ -f "$file" ]; then
+                cp "$file" "skills/sfmeta-write/bin/"
+                chmod +x "skills/sfmeta-write/bin/$(basename "$file")" 2>/dev/null || true
+              fi
+            done
+          done
+          echo "=== Skill package contents ==="
+          find skills/sfmeta-write -type f | sort
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sfmeta-write-skill
+          path: skills/sfmeta-write/

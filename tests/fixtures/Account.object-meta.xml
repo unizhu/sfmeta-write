@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomObject xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Account</fullName>
+    <label>Account</label>
+    <deploymentStatus>Deployed</deploymentStatus>
+    <sharingModel>ReadWrite</sharingModel>
+    <fields>
+        <fullName>AnnualRevenue</fullName>
+        <type>Currency</type>
+        <required>false</required>
+        <label>Annual Revenue</label>
+        <description>Total annual revenue</description>
+    </fields>
+    <fields>
+        <fullName>Industry</fullName>
+        <type>Picklist</type>
+        <required>false</required>
+        <label>Industry</label>
+    </fields>
+    <fields>
+        <fullName>Name</fullName>
+        <type>Text</type>
+        <required>true</required>
+        <label>Account Name</label>
+        <length>255</length>
+    </fields>
+    <validationRules>
+        <fullName>Revenue_Must_Be_Positive</fullName>
+        <active>true</active>
+        <errorConditionFormula>AnnualRevenue &lt; 0</errorConditionFormula>
+        <errorMessage>Revenue must be a positive number</errorMessage>
+    </validationRules>
+</CustomObject>
